@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Osu von Wish</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div id="home-screen">
+        <button id="start-button" aria-label="Start Osu!">Osu!</button>
+        <div id="difficulty-menu" class="hidden" aria-label="Songauswahl">
+            <!-- Large background preview -->
+            <div id="song-preview-bg"></div>
+            
+            <!-- Right side song list panel -->
+            <div class="song-list-panel">
+                <div class="song-list-header">
+                    <span class="song-count">2 beatmaps</span>
+                </div>
+                <ul class="song-list">
+                    <li>
+                        <button class="song-item" data-song-id="classic">
+                            <div class="song-thumbnail">
+                                <img src="blackclover.png" alt="Black Clover">
+                            </div>
+                            <div class="song-details">
+                                <div class="song-title">Classic Mode</div>
+                                <div class="song-artist">Dynamic Difficulty</div>
+                                <div class="song-stats">
+                                    <span class="difficulty-icon">★</span>
+                                    <span class="difficulty-rating">Progressive</span>
+                                </div>
+                            </div>
+                        </button>
+                    </li>
+                    <li>
+                        <button class="song-item" data-song-id="demon_slayer">
+                            <div class="song-thumbnail">
+                                <img src="gurenge.png" alt="Demon Slayer">
+                            </div>
+                            <div class="song-details">
+                                <div class="song-title">Gurenge</div>
+                                <div class="song-artist">LiSA</div>
+                                <div class="song-stats">
+                                    <span class="difficulty-icon">★</span>
+                                    <span class="difficulty-rating">133 BPM</span>
+                                </div>
+                            </div>
+                        </button>
+                    </li>
+                </ul>
+            </div>
+        </div>
+    </div>
+    <div id="game-container" class="hidden">
+        <div id="health-bar-container">
+            <div id="health-bar"></div>
+        </div>
+        <audio id="game-audio" preload="auto">
+            <source src="" type="audio/mpeg">
+            <source src="" type="audio/wav">
+        </audio>
+    </div>
+    <div id="lose-screen" class="hidden" role="dialog" aria-modal="true">
+        <div class="lose-wrapper">
+            <div class="lose-stats" aria-label="Ergebnis">
+                <div class="score-text">
+                    <span class="score-label">Score</span>
+                    <span id="lose-score" class="score-value">0</span>
+                </div>
+                <button id="retry-button" class="retry-btn">Retry</button>
+                <button id="home-button" class="return-btn">Return</button>
+            </div>
+            <div class="lose-content"></div>
+        </div>
+    </div>
+    <script src="script.js"></script>
+</body>
+</html>
