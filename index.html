@@ -1,35 +1,53 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Osu von Wish</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Osu! Web Clone</title>
     <link rel="stylesheet" href="style.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Exo+2:wght@400;600;700;900&display=swap" rel="stylesheet">
 </head>
 <body>
+    <!-- Background Layer -->
+    <div id="global-background"></div>
+    <div id="background-dimmer"></div>
+
+    <!-- Home Screen -->
     <div id="home-screen">
-        <button id="start-button" aria-label="Start Osu!">Osu!</button>
-        <div id="difficulty-menu" class="hidden" aria-label="Songauswahl">
-            <!-- Large background preview -->
-            <div id="song-preview-bg"></div>
+        <div class="osu-logo-container">
+            <button id="start-button" aria-label="Start Game">
+                <div class="osu-logo-text">osu!</div>
+                <div class="osu-logo-triangles"></div>
+            </button>
+            <div class="pulse-ring"></div>
+        </div>
+        
+        <div class="main-menu-footer">
+            <div class="footer-text">Web Clone Project</div>
+        </div>
+
+        <!-- Song Selection Menu -->
+        <div id="difficulty-menu" class="hidden" aria-label="Song Selection">
+            <div class="song-selection-header">
+                <h2>Select Beatmap</h2>
+            </div>
             
-            <!-- Right side song list panel -->
-            <div class="song-list-panel">
-                <div class="song-list-header">
-                    <span class="song-count">2 beatmaps</span>
-                </div>
+            <div class="song-list-container">
                 <ul class="song-list">
+                    <!-- Song items will be injected here -->
                     <li>
                         <button class="song-item" data-song-id="classic">
                             <div class="song-thumbnail">
                                 <img src="blackclover.png" alt="Black Clover">
                             </div>
-                            <div class="song-details">
+                            <div class="song-info">
                                 <div class="song-title">Classic Mode</div>
                                 <div class="song-artist">Dynamic Difficulty</div>
-                                <div class="song-stats">
-                                    <span class="difficulty-icon">★</span>
-                                    <span class="difficulty-rating">Progressive</span>
+                                <div class="song-meta">
+                                    <span class="badge difficulty">Auto-Scale</span>
+                                    <span class="badge bpm">Dynamic BPM</span>
                                 </div>
                             </div>
                         </button>
@@ -39,42 +57,93 @@
                             <div class="song-thumbnail">
                                 <img src="gurenge.png" alt="Demon Slayer">
                             </div>
-                            <div class="song-details">
+                            <div class="song-info">
                                 <div class="song-title">Gurenge</div>
                                 <div class="song-artist">LiSA</div>
-                                <div class="song-stats">
-                                    <span class="difficulty-icon">★</span>
-                                    <span class="difficulty-rating">133 BPM</span>
+                                <div class="song-meta">
+                                    <span class="badge difficulty">★★★★☆</span>
+                                    <span class="badge bpm">133 BPM</span>
                                 </div>
                             </div>
                         </button>
                     </li>
                 </ul>
             </div>
+            
+            <button id="back-button" class="menu-back-btn">Back</button>
         </div>
     </div>
+
+    <!-- Game Container -->
     <div id="game-container" class="hidden">
-        <div id="health-bar-container">
-            <div id="health-bar"></div>
+        <!-- HUD (Heads Up Display) -->
+        <div id="hud">
+            <div class="top-bar">
+                <div class="health-bar-container">
+                    <div id="health-bar"></div>
+                </div>
+                <div class="score-container">
+                    <div id="score-display">000000</div>
+                    <div id="accuracy-display">100.00%</div>
+                </div>
+            </div>
+
+            <div class="combo-container">
+                <div id="combo-count">0</div>
+                <div class="combo-label">x</div>
+            </div>
+            
+            <!-- Hit Error Bar (Visualizer) -->
+            <div class="hit-error-bar">
+                <div class="center-marker"></div>
+                <div id="hit-markers"></div>
+            </div>
         </div>
+
+        <!-- Play Area -->
+        <div id="play-area"></div>
+
+        <!-- Audio Element -->
         <audio id="game-audio" preload="auto">
             <source src="" type="audio/mpeg">
             <source src="" type="audio/wav">
         </audio>
+        
+        <!-- Cursor (Custom custom cursor if needed, or use CSS) -->
+        <div id="game-cursor" class="hidden"></div>
     </div>
-    <div id="lose-screen" class="hidden" role="dialog" aria-modal="true">
-        <div class="lose-wrapper">
-            <div class="lose-stats" aria-label="Ergebnis">
-                <div class="score-text">
-                    <span class="score-label">Score</span>
-                    <span id="lose-score" class="score-value">0</span>
+
+    <!-- Results Screen -->
+    <div id="result-screen" class="hidden">
+        <div class="result-card">
+            <h1 class="rank-grade" id="result-grade">SS</h1>
+            <div class="result-stats">
+                <div class="stat-row">
+                    <span class="label">Score</span>
+                    <span class="value" id="result-score">1,000,000</span>
                 </div>
-                <button id="retry-button" class="retry-btn">Retry</button>
-                <button id="home-button" class="return-btn">Return</button>
+                <div class="stat-row">
+                    <span class="label">Max Combo</span>
+                    <span class="value" id="result-max-combo">0x</span>
+                </div>
+                <div class="stat-row">
+                    <span class="label">Accuracy</span>
+                    <span class="value" id="result-accuracy">100%</span>
+                </div>
+                <div class="stat-grid">
+                    <div class="hit-stat perfect">300: <span id="result-300">0</span></div>
+                    <div class="hit-stat good">100: <span id="result-100">0</span></div>
+                    <div class="hit-stat bad">50: <span id="result-50">0</span></div>
+                    <div class="hit-stat miss">Miss: <span id="result-miss">0</span></div>
+                </div>
             </div>
-            <div class="lose-content"></div>
+            <div class="result-actions">
+                <button id="retry-button" class="action-btn">Retry</button>
+                <button id="home-button" class="action-btn secondary">Menu</button>
+            </div>
         </div>
     </div>
+
     <script src="script.js"></script>
 </body>
 </html>

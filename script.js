@@ -1,1245 +1,890 @@
-let currentNumber = 1;
-const container = document.getElementById('game-container');
-const homeScreen = document.getElementById('home-screen');
-const startButton = document.getElementById('start-button');
-const difficultyMenu = document.getElementById('difficulty-menu');
-const loseScreen = document.getElementById('lose-screen');
-const retryButton = document.getElementById('retry-button');
-const homeButton = document.getElementById('home-button');
-let activeCircles = new Map(); // Track multiple active circles
-let totalScore = 0;
-let gameStarted = false;
+/**
+ * Osu! Web Clone - Improved Architecture
+ * Uses requestAnimationFrame for the game loop and class-based structure.
+ */
 
-// Health system variables
-let maxHealth = 150;
-let currentHealth = 100;
-let consecutiveMisses = {
-    200: 0,  // Count of consecutive 200s
-    100: 0,  // Count of consecutive 100s
-    0: 0     // Count of consecutive 0s (misses)
+// --- Constants & Config ---
+const CONFIG = {
+    AR_MS: 1500,         // Approach Rate in ms (time from spawn to hit)
+    FADE_IN: 300,        // Time to fade in
+    HIT_WINDOWS: {
+        300: 50,
+        100: 100,
+        50: 150
+    },
+    HP_MAX: 100,
+    HP_DRAIN: 0.1,       // HP lost per frame (simulated)
+    HP_BONUS: {
+        300: 5,
+        100: 2,
+        50: 0.5,
+        MISS: -10
+    }
 };
 
-// Advanced timing and pattern system variables
-let spawnTimer = null;
-let gameStartTime = 0;
-let difficultyLevel = 1; // legacy: kept for UI/stats; disabled when songMode is active
-let maxConcurrentCircles = 3; // Maximum circles on screen at once
-let baseSpawnInterval = 2000; // legacy
-let currentSpawnInterval = 2000; // legacy
-let minSpawnInterval = 200; // legacy
-let lastSpawnTime = 0;
-let selectedStartLevel = 1; // legacy
-let songMode = null; // { id, bpm, offsetMs, patternPlan }
-let beatTimer = null;
-let lastBeatTime = 0;
-let songConcurrentCap = 3;
-const circleContainerSize = 180; // matches .circle-container outer dims used for placement
+const SOUNDS = {
+    HIT_NORMAL: 'hit-normal.wav', // Placeholders
+    COMBO_BREAK: 'combo-break.wav'
+};
 
-function rectanglesOverlap(a, b) {
-    return !(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
-}
+// --- State Management ---
+const GAME_STATE = {
+    MENU: 'MENU',
+    PLAYING: 'PLAYING',
+    RESULTS: 'RESULTS'
+};
 
-function getExistingCircleRects() {
-    const rects = [];
-    activeCircles.forEach((data) => {
-        if (data && data.container) {
-            const left = parseInt(data.container.style.left || '0', 10);
-            const top = parseInt(data.container.style.top || '0', 10);
-            rects.push({ x: left, y: top, w: circleContainerSize, h: circleContainerSize });
-        }
-    });
-    return rects;
-}
+const GURENGE_PATH = [
+    { x: 0.32, y: 0.58 },
+    { x: 0.44, y: 0.40 },
+    { x: 0.56, y: 0.30 },
+    { x: 0.70, y: 0.42 },
+    { x: 0.58, y: 0.60 },
+    { x: 0.44, y: 0.72 },
+    { x: 0.32, y: 0.58 },
+    { x: 0.26, y: 0.42 },
+    { x: 0.38, y: 0.34 },
+    { x: 0.52, y: 0.46 },
+    { x: 0.66, y: 0.56 },
+    { x: 0.52, y: 0.68 },
+    { x: 0.38, y: 0.58 },
+    { x: 0.24, y: 0.68 },
+    { x: 0.18, y: 0.52 },
+    { x: 0.34, y: 0.46 },
+    { x: 0.50, y: 0.36 },
+    { x: 0.66, y: 0.46 },
+    { x: 0.82, y: 0.54 },
+    { x: 0.66, y: 0.66 },
+    { x: 0.50, y: 0.62 },
+    { x: 0.34, y: 0.66 },
+    { x: 0.22, y: 0.58 },
+    { x: 0.40, y: 0.44 },
+    { x: 0.58, y: 0.44 },
+    { x: 0.76, y: 0.44 },
+    { x: 0.64, y: 0.58 },
+    { x: 0.48, y: 0.70 },
+    { x: 0.36, y: 0.58 },
+    { x: 0.54, y: 0.48 },
+    { x: 0.70, y: 0.36 },
+    { x: 0.82, y: 0.48 }
+];
 
-function findNonOverlappingPosition(preferredX, preferredY, maxAttempts = 40) {
-    const maxX = window.innerWidth - circleContainerSize;
-    const maxY = window.innerHeight - circleContainerSize;
-    const existing = getExistingCircleRects();
-    let x = Math.max(0, Math.min(maxX, preferredX));
-    let y = Math.max(0, Math.min(maxY, preferredY));
-    let attempt = 0;
-    const step = 24; // small nudge step to slide around
+class CursorManager {
+    constructor(playArea, cursorElement) {
+        this.playArea = playArea;
+        this.cursorElement = cursorElement;
+        this.isActive = false;
+        this.lastRect = null;
 
-    function fits(px, py) {
-        const candidate = { x: px, y: py, w: circleContainerSize, h: circleContainerSize };
-        return !existing.some(r => rectanglesOverlap(candidate, r));
+        this.handleMouseMove = this.handleMouseMove.bind(this);
+        this.handleWindowResize = this.handleWindowResize.bind(this);
+
+        window.addEventListener('mousemove', this.handleMouseMove);
+        window.addEventListener('resize', this.handleWindowResize);
     }
 
-    if (fits(x, y)) return { x, y };
-
-    while (attempt < maxAttempts) {
-        // try nudges in a spiral-like pattern
-        const dx = ((attempt % 4) === 0 ? step : (attempt % 4) === 2 ? -step : 0) * Math.ceil((attempt + 1) / 4);
-        const dy = ((attempt % 4) === 1 ? step : (attempt % 4) === 3 ? -step : 0) * Math.ceil((attempt + 1) / 4);
-        const nx = Math.max(0, Math.min(maxX, x + dx));
-        const ny = Math.max(0, Math.min(maxY, y + dy));
-        if (fits(nx, ny)) return { x: nx, y: ny };
-        // random fallback tries occasionally
-        if (attempt % 6 === 5) {
-            const rx = Math.floor(Math.random() * maxX);
-            const ry = Math.floor(Math.random() * maxY);
-            if (fits(rx, ry)) return { x: rx, y: ry };
-        }
-        attempt++;
+    handleWindowResize() {
+        this.lastRect = null;
     }
 
-    // As a last resort, return clamped preferred even if overlapping avoided failed
-    return { x, y };
+    handleMouseMove(event) {
+        if (!this.isActive) return;
+
+        if (!this.lastRect) {
+            this.lastRect = this.playArea.getBoundingClientRect();
+        }
+
+        const { left, top, right, bottom } = this.lastRect;
+        const inside = event.clientX >= left && event.clientX <= right &&
+            event.clientY >= top && event.clientY <= bottom;
+
+        if (inside) {
+            this.cursorElement.classList.remove('hidden');
+            this.cursorElement.style.left = `${event.clientX}px`;
+            this.cursorElement.style.top = `${event.clientY}px`;
+        } else {
+            this.cursorElement.classList.add('hidden');
+        }
+    }
+
+    activate() {
+        this.isActive = true;
+        this.lastRect = null;
+        this.playArea.classList.add('cursor-hidden');
+    }
+
+    deactivate() {
+        this.isActive = false;
+        this.cursorElement.classList.add('hidden');
+        this.playArea.classList.remove('cursor-hidden');
+    }
 }
 
-// Performance tracking variables
-let playerPerformance = {
-    accuracy: 100, // Rolling average accuracy percentage
-    recentScores: [], // Last 10 scores for performance calculation
-    avgReactionTime: 1000, // Average reaction time in ms
-    perfectStreak: 0, // Current streak of perfect hits
-    totalHits: 0,
-    perfectHits: 0
-};
+class Game {
+    constructor() {
+        this.state = GAME_STATE.MENU;
+        this.audio = new AudioManager();
+        this.renderer = new Renderer();
+        this.scorer = new ScoreManager();
+        this.input = new InputManager(this);
+        this.cursor = new CursorManager(
+            document.getElementById('play-area'),
+            document.getElementById('game-cursor')
+        );
+        
+        this.beatmap = null;
+        this.activeObjects = [];
+        this.gameLoopId = null;
+        this.startTime = 0;
+        this.isPaused = false;
 
-// Pattern system variables
-let currentPattern = null;
-let patternProgress = 0;
-let patternTimer = null;
-let nextPatternTime = 0;
-let patternCooldown = 10000; // 10 seconds between patterns
+        // DOM Elements
+        this.elements = {
+            homeScreen: document.getElementById('home-screen'),
+            gameContainer: document.getElementById('game-container'),
+            resultScreen: document.getElementById('result-screen'),
+            difficultyMenu: document.getElementById('difficulty-menu'),
+            startButton: document.getElementById('start-button'),
+            retryButton: document.getElementById('retry-button'),
+            homeButton: document.getElementById('home-button'),
+            backButton: document.getElementById('back-button'),
+            globalBg: document.getElementById('global-background')
+        };
 
-// Available spawn patterns
-const spawnPatterns = {
-    HORIZONTAL_LINE: 'horizontal_line',
-    VERTICAL_LINE: 'vertical_line',
-    DIAGONAL_LINE: 'diagonal_line',
-    CIRCLE_FORMATION: 'circle_formation',
-    SPIRAL: 'spiral',
-    CROSS: 'cross',
-    WAVE: 'wave',
-    BURST: 'burst'
-};
+        this.initListeners();
+        this.loadSongs();
+    }
 
-// Audio system variables
-let gameAudio = null;
-let audioOffset = 0; // Milliseconds to offset audio start for sync
+    initListeners() {
+        // Menu Navigation
+        this.elements.startButton.addEventListener('click', () => {
+            this.elements.difficultyMenu.classList.remove('hidden');
+        });
 
-function createCircle() {
-    const circleId = currentNumber;
-    
-    // Create container for the circle and outer ring
-    const circleContainer = document.createElement('div');
-    circleContainer.className = 'circle-container';
-    circleContainer.dataset.circleId = circleId;
-    
-    // Set non-overlapping random position
-    const maxX = window.innerWidth - circleContainerSize;
-    const maxY = window.innerHeight - circleContainerSize;
-    const randX = Math.floor(Math.random() * maxX);
-    const randY = Math.floor(Math.random() * maxY);
-    const pos = findNonOverlappingPosition(randX, randY);
-    circleContainer.style.left = pos.x + 'px';
-    circleContainer.style.top = pos.y + 'px';
-    
-    // Create the main circle
-    const circle = document.createElement('button');
-    circle.className = 'kreis';
-    
-    // Center the inner circle within the container
-    circle.style.left = '48px'; // Fine-tuned from 45px
-    circle.style.top = '48px';  // Fine-tuned from 45px
-    
-    // Add number
-    const number = document.createElement('p');
-    number.textContent = circleId;
-    circle.appendChild(number);
-    
-    // Create the outer circle
-    const outerCircle = document.createElement('div');
-    outerCircle.className = 'outer-circle';
-    
-    // Add both circles to container
-    circleContainer.appendChild(outerCircle);
-    circleContainer.appendChild(circle);
-    
-    let isClicked = false;
-    let animationStartTime = 0;
-    
-    // Add click handler
-    circle.addEventListener('click', function() {
-        if (!isClicked && activeCircles.has(circleId)) {
-            isClicked = true;
-            
-            // Clear this circle's timeout
-            if (activeCircles.get(circleId).timeout) {
-                clearTimeout(activeCircles.get(circleId).timeout);
+        this.elements.backButton.addEventListener('click', () => {
+            this.elements.difficultyMenu.classList.add('hidden');
+        });
+
+        this.elements.retryButton.addEventListener('click', () => {
+            this.restartGame();
+        });
+
+        this.elements.homeButton.addEventListener('click', () => {
+            this.returnToMenu();
+        });
+
+        // Song Selection
+        document.querySelectorAll('.song-item').forEach(item => {
+            item.addEventListener('click', (e) => {
+                const songId = item.dataset.songId;
+                this.selectSong(songId);
+            });
+        });
+
+        // Global Keys
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                if (this.state === GAME_STATE.PLAYING) {
+                    this.returnToMenu();
+                } else if (!this.elements.difficultyMenu.classList.contains('hidden')) {
+                    this.elements.difficultyMenu.classList.add('hidden');
+                }
             }
-            
-            // Calculate timing score
-            const currentTime = Date.now();
-            const timingAccuracy = Math.abs(currentTime - (animationStartTime + 1330)); // 1330ms = animation duration
-            
-            let score = 0;
-            let scoreClass = '';
-            
-            if (timingAccuracy <= 50) { // Perfect timing (±50ms)
-                score = 300;
-                scoreClass = 'score-300';
-            } else if (timingAccuracy <= 100) { // Good timing (±100ms)
-                score = 200;
-                scoreClass = 'score-200';
-            } else if (timingAccuracy <= 150) { // OK timing (±150ms)
-                score = 100;
-                scoreClass = 'score-100';
-            } else { // Miss
-                score = 0;
-                scoreClass = 'score-0';
+        });
+    }
+
+    loadSongs() {
+        this.songs = {
+            'classic': {
+                id: 'classic',
+                title: 'Classic Mode',
+                artist: 'Dynamic Difficulty',
+                bpm: 120,
+                src: null, // No audio, procedurally generated
+                bg: 'blackclover.png',
+                mode: 'dynamic'
+            },
+            'demon_slayer': {
+                id: 'demon_slayer',
+                title: 'Gurenge',
+                artist: 'LiSA',
+                bpm: 133,
+                src: 'DemonSlayer.mp3', // Assumed file
+                bg: 'gurenge.png',
+                mode: 'pattern' // Fixed pattern based
             }
-            
-            totalScore += score;
-            showScorePopup(score, scoreClass, circleContainer);
-            updateScoreDisplay();
-            updatePlayerPerformance(score, timingAccuracy);
-            processHealthChange(score);
-            
-            // Remove circle from tracking and DOM
-            activeCircles.delete(circleId);
-            container.removeChild(circleContainer);
-        }
-    });
-    
-    container.appendChild(circleContainer);
-    
-    // Start the animation immediately
-    setTimeout(() => {
-        outerCircle.classList.add('shrink');
-        animationStartTime = Date.now(); // Record when animation starts
-    }, 50);
-    
-    // Set timeout for when outer circle reaches inner circle (1.33 seconds) + 1 second grace period
-    const circleTimeout = setTimeout(() => {
-        if (!isClicked && activeCircles.has(circleId)) {
-            // Miss - show 0 points
-            showScorePopup(0, 'score-0', circleContainer);
-            updateScoreDisplay();
-            updatePlayerPerformance(0, 2000); // 2000ms = max miss timing
-            processHealthChange(0);
-            
-            // Remove circle from tracking and DOM
-            activeCircles.delete(circleId);
-            container.removeChild(circleContainer);
-        }
-    }, 2330); // 1.33 seconds animation + 1 second grace period
-    
-    // Track this circle
-    activeCircles.set(circleId, {
-        container: circleContainer,
-        timeout: circleTimeout,
-        startTime: Date.now()
-    });
-    
-    currentNumber++;
-}
-
-function showScorePopup(score, scoreClass, circleContainer) {
-    const popup = document.createElement('div');
-    popup.className = `score-popup ${scoreClass}`;
-    popup.textContent = score;
-    
-    // Position popup at circle location
-    const rect = circleContainer.getBoundingClientRect();
-    popup.style.left = (rect.left + rect.width / 2 - 20) + 'px';
-    popup.style.top = (rect.top + rect.height / 2 - 20) + 'px';
-    
-    document.body.appendChild(popup);
-    
-    // Remove popup after animation
-    setTimeout(() => {
-        document.body.removeChild(popup);
-    }, 1000);
-}
-
-function updateScoreDisplay() {
-    let scoreDisplay = document.getElementById('score-display');
-    if (!scoreDisplay) {
-        scoreDisplay = document.createElement('div');
-        scoreDisplay.id = 'score-display';
-        document.body.appendChild(scoreDisplay);
-    }
-    scoreDisplay.textContent = `Score: ${totalScore}`;
-}
-
-function updateHealthBar() {
-    const healthBar = document.getElementById('health-bar');
-    const healthPercentage = (currentHealth / maxHealth) * 100;
-    healthBar.style.width = healthPercentage + '%';
-}
-
-function processHealthChange(score) {
-    if (score === 300) {
-        // Perfect hit - restore health more and reset all consecutive counters
-        currentHealth = Math.min(maxHealth, currentHealth + 12);
-        consecutiveMisses[200] = 0;
-        consecutiveMisses[100] = 0;
-        consecutiveMisses[0] = 0;
-    } else if (score === 200) {
-        // Good hit - count consecutive and reduce health
-        consecutiveMisses[200]++;
-        consecutiveMisses[100] = 0;
-        consecutiveMisses[0] = 0;
-        currentHealth -= 3;
-        
-        // Check if lost (6 consecutive 200s)
-        if (consecutiveMisses[200] >= 6) {
-            gameOver();
-            return;
-        }
-    } else if (score === 100) {
-        // OK hit - count consecutive and reduce health more
-        consecutiveMisses[100]++;
-        consecutiveMisses[200] = 0;
-        consecutiveMisses[0] = 0;
-        currentHealth -= 6;
-        
-        // Check if lost (4 consecutive 100s)
-        if (consecutiveMisses[100] >= 4) {
-            gameOver();
-            return;
-        }
-    } else if (score === 0) {
-        // Miss - count consecutive and reduce health significantly
-        consecutiveMisses[0]++;
-        consecutiveMisses[200] = 0;
-        consecutiveMisses[100] = 0;
-        currentHealth -= 12;
-        
-        // Check if lost (3 consecutive 0s)
-        if (consecutiveMisses[0] >= 3) {
-            gameOver();
-            return;
-        }
-    }
-    
-    // Ensure health doesn't go below 0
-    currentHealth = Math.max(0, currentHealth);
-    
-    // Update health bar
-    updateHealthBar();
-    
-    // Check if health reached 0
-    if (currentHealth <= 0) {
-        gameOver();
-    }
-}
-
-function updatePlayerPerformance(score, timingAccuracy) {
-    playerPerformance.totalHits++;
-    
-    // Track recent scores for rolling average
-    playerPerformance.recentScores.push(score);
-    if (playerPerformance.recentScores.length > 10) {
-        playerPerformance.recentScores.shift();
-    }
-    
-    // Calculate accuracy percentage
-    const recentAvg = playerPerformance.recentScores.reduce((a, b) => a + b, 0) / playerPerformance.recentScores.length;
-    playerPerformance.accuracy = (recentAvg / 300) * 100; // 300 is max score
-    
-    // Track perfect hits and streaks
-    if (score === 300) {
-        playerPerformance.perfectHits++;
-        playerPerformance.perfectStreak++;
-    } else {
-        playerPerformance.perfectStreak = 0;
-    }
-    
-    // Update average reaction time
-    playerPerformance.avgReactionTime = (playerPerformance.avgReactionTime * 0.9) + (timingAccuracy * 0.1);
-}
-
-function gameOver() {
-    // Show lose screen overlay with actions and stats
-    if (loseScreen) {
-        const loseLevelEl = document.getElementById('lose-level');
-        const loseScoreEl = document.getElementById('lose-score');
-        if (loseLevelEl) loseLevelEl.textContent = songMode ? songMode.id : String(difficultyLevel);
-        if (loseScoreEl) loseScoreEl.textContent = String(totalScore);
-        loseScreen.classList.remove('hidden');
-    }
-    // Stop music on loss
-    stopAudio();
-    gameStarted = false;
-}
-
-function calculateDynamicDifficulty() {
-    const currentTime = Date.now();
-    const gameElapsedTime = (currentTime - gameStartTime) / 1000; // Convert to seconds
-    
-    // Base difficulty increases every 4 seconds, but now it's infinite
-    let baseDifficulty = Math.floor(gameElapsedTime / 4) + 1;
-    
-    // Performance modifier: good players get harder difficulty faster
-    let performanceMultiplier = 1.0;
-    if (playerPerformance.accuracy > 80) {
-        performanceMultiplier = 1.3; // 30% faster progression for good players
-    } else if (playerPerformance.accuracy > 60) {
-        performanceMultiplier = 1.1; // 10% faster for decent players
-    } else if (playerPerformance.accuracy < 40) {
-        performanceMultiplier = 0.8; // 20% slower for struggling players
-    }
-    
-    // Perfect streak bonus: consecutive perfect hits increase difficulty faster
-    const streakBonus = Math.min(2.0, 1 + (playerPerformance.perfectStreak * 0.1));
-    
-    // Calculate final difficulty level (now infinite)
-    difficultyLevel = Math.floor(baseDifficulty * performanceMultiplier * streakBonus);
-    
-    // Dynamic spawn interval calculation (gets progressively harder)
-    const difficultyFactor = Math.pow(0.92, difficultyLevel - 1); // 8% reduction per level
-    currentSpawnInterval = Math.max(minSpawnInterval, baseSpawnInterval * difficultyFactor);
-    
-    // Dynamic max concurrent circles (scales with difficulty)
-    maxConcurrentCircles = Math.min(12, 3 + Math.floor(difficultyLevel / 2));
-    
-    return {
-        level: difficultyLevel,
-        spawnInterval: currentSpawnInterval,
-        maxCircles: maxConcurrentCircles,
-        accuracy: Math.round(playerPerformance.accuracy),
-        perfectStreak: playerPerformance.perfectStreak
-    };
-}
-
-function calculateDifficulty() {
-    if (songMode) {
-        // In song mode, expose static info with disabled progression
-        return {
-            level: 1,
-            spawnInterval: currentSpawnInterval,
-            maxCircles: maxConcurrentCircles,
-            accuracy: Math.round(playerPerformance.accuracy),
-            perfectStreak: playerPerformance.perfectStreak
         };
     }
-    return calculateDynamicDifficulty();
-}
 
-function getPatternPosition(patternType, index, totalCircles) {
-    const centerX = window.innerWidth / 2;
-    const centerY = window.innerHeight / 2;
-    const maxX = window.innerWidth - 180;
-    const maxY = window.innerHeight - 180;
-    
-    switch (patternType) {
-        case spawnPatterns.HORIZONTAL_LINE:
-            const lineY = Math.random() * (maxY - 200) + 100; // More centered positioning
-            const lineSpacing = Math.min(200, (maxX - 200) / Math.max(1, totalCircles - 1)); // Closer spacing
-            const startX = (maxX - (lineSpacing * (totalCircles - 1))) / 2; // Center the line
-            return {
-                x: startX + (index * lineSpacing),
-                y: lineY
-            };
-            
-        case spawnPatterns.VERTICAL_LINE:
-            const lineX = Math.random() * (maxX - 200) + 100; // More centered positioning
-            const vertSpacing = Math.min(200, (maxY - 200) / Math.max(1, totalCircles - 1)); // Closer spacing
-            const startY = (maxY - (vertSpacing * (totalCircles - 1))) / 2; // Center the line
-            return {
-                x: lineX,
-                y: startY + (index * vertSpacing)
-            };
-            
-        case spawnPatterns.DIAGONAL_LINE:
-            const diagSpacing = Math.min(150, Math.min(maxX, maxY) / Math.max(1, totalCircles + 1)); // Closer spacing
-            const diagStartX = (maxX - (diagSpacing * totalCircles)) / 2;
-            const diagStartY = (maxY - (diagSpacing * totalCircles)) / 2;
-            return {
-                x: diagStartX + (index * diagSpacing),
-                y: diagStartY + (index * diagSpacing)
-            };
-            
-        case spawnPatterns.CIRCLE_FORMATION:
-            const radius = Math.min(150, Math.min(centerX, centerY) - 100); // Smaller radius
-            const angle = (index / totalCircles) * 2 * Math.PI;
-            return {
-                x: centerX + Math.cos(angle) * radius - 90,
-                y: centerY + Math.sin(angle) * radius - 90
-            };
-            
-        case spawnPatterns.SPIRAL:
-            const spiralRadius = (index / totalCircles) * Math.min(120, Math.min(centerX, centerY) - 100); // Tighter spiral
-            const spiralAngle = index * 1.2; // Tighter spiral angle
-            return {
-                x: centerX + Math.cos(spiralAngle) * spiralRadius - 90,
-                y: centerY + Math.sin(spiralAngle) * spiralRadius - 90
-            };
-            
-        case spawnPatterns.CROSS:
-            if (index < totalCircles / 2) {
-                // Horizontal line of cross
-                const crossSpacing = Math.min(150, (maxX - 200) / Math.max(1, (totalCircles / 2) - 1));
-                const crossStartX = (maxX - (crossSpacing * ((totalCircles / 2) - 1))) / 2;
-                return {
-                    x: crossStartX + (index * crossSpacing),
-                    y: centerY - 90
-                };
-            } else {
-                // Vertical line of cross
-                const vertIndex = index - Math.floor(totalCircles / 2);
-                const crossVertSpacing = Math.min(150, (maxY - 200) / Math.max(1, Math.ceil(totalCircles / 2) - 1));
-                const crossStartY = (maxY - (crossVertSpacing * (Math.ceil(totalCircles / 2) - 1))) / 2;
-                return {
-                    x: centerX - 90,
-                    y: crossStartY + (vertIndex * crossVertSpacing)
-                };
-            }
-            
-        case spawnPatterns.WAVE:
-            const waveSpacing = Math.min(180, (maxX - 200) / Math.max(1, totalCircles - 1)); // Closer wave spacing
-            const waveStartX = (maxX - (waveSpacing * (totalCircles - 1))) / 2;
-            const waveX = waveStartX + (index * waveSpacing);
-            const waveY = centerY + Math.sin((index / (totalCircles - 1)) * 2 * Math.PI) * 80 - 90; // Smaller wave amplitude
-            return {
-                x: waveX,
-                y: Math.max(50, Math.min(maxY - 50, waveY))
-            };
-            
-        case spawnPatterns.BURST:
-            const burstRadius = 80 + (index * 40); // Closer burst pattern
-            const burstAngle = (index / totalCircles) * 2 * Math.PI; // More organized burst
-            return {
-                x: Math.max(50, Math.min(maxX - 50, centerX + Math.cos(burstAngle) * burstRadius - 90)),
-                y: Math.max(50, Math.min(maxY - 50, centerY + Math.sin(burstAngle) * burstRadius - 90))
-            };
-            
-        default:
-            return {
-                x: Math.random() * maxX,
-                y: Math.random() * maxY
-            };
+    selectSong(songId) {
+        const song = this.songs[songId];
+        if (!song) return;
+
+        // Update Background
+        this.elements.globalBg.style.backgroundImage = `url('${song.bg}')`;
+
+        // Start Game
+        this.startGame(song);
     }
-}
 
-function createPatternCircle(x, y, delay = 0) {
-    setTimeout(() => {
-        const circleId = currentNumber;
+    startGame(songMetadata) {
+        this.state = GAME_STATE.PLAYING;
         
-        // Create container for the circle and outer ring
-        const circleContainer = document.createElement('div');
-        circleContainer.className = 'circle-container';
-        circleContainer.dataset.circleId = circleId;
+        // UI Transitions
+        this.elements.homeScreen.classList.add('hidden');
+        this.elements.resultScreen.classList.add('hidden');
+        this.elements.gameContainer.classList.remove('hidden');
+        this.elements.difficultyMenu.classList.add('hidden');
+
+        // Reset Systems
+        this.scorer.reset();
+        this.renderer.reset();
+        this.activeObjects = [];
         
-        // Set specific position, nudged to avoid overlap
-        const pos = findNonOverlappingPosition(x, y);
-        circleContainer.style.left = pos.x + 'px';
-        circleContainer.style.top = pos.y + 'px';
+        // Initialize Beatmap
+        this.beatmap = new Beatmap(songMetadata);
+        this.beatmap.generate(); // Pre-generate or prepare generator
+
+        // Audio
+        this.audio.load(songMetadata.src);
+        this.audio.play();
+        this.cursor.activate();
+
+        // Loop
+        this.startTime = performance.now();
+        this.lastFrameTime = this.startTime;
+        this.gameLoop();
+    }
+
+    restartGame() {
+        if (this.beatmap) {
+            this.startGame(this.beatmap.metadata);
+        }
+    }
+
+    returnToMenu() {
+        this.state = GAME_STATE.MENU;
+        this.audio.stop();
+        cancelAnimationFrame(this.gameLoopId);
+        this.cursor.deactivate();
+
+        this.elements.gameContainer.classList.add('hidden');
+        this.elements.resultScreen.classList.add('hidden');
+        this.elements.homeScreen.classList.remove('hidden');
         
-        // Create the main circle
-        const circle = document.createElement('button');
-        circle.className = 'kreis';
+        // Reset BG
+        this.elements.globalBg.style.backgroundImage = "url('background.png')";
+    }
+
+    endGame() {
+        this.state = GAME_STATE.RESULTS;
+        this.audio.stop();
+        cancelAnimationFrame(this.gameLoopId);
+        this.cursor.deactivate();
+
+        // Show Results
+        this.elements.gameContainer.classList.add('hidden');
+        this.elements.resultScreen.classList.remove('hidden');
         
-        // Center the inner circle within the container
-        circle.style.left = '48px';
-        circle.style.top = '48px';
+        // Populate stats
+        document.getElementById('result-score').textContent = this.scorer.score.toLocaleString();
+        document.getElementById('result-max-combo').textContent = this.scorer.maxCombo + 'x';
+        document.getElementById('result-accuracy').textContent = this.scorer.accuracy.toFixed(2) + '%';
+        document.getElementById('result-grade').textContent = this.scorer.getGrade();
+        document.getElementById('result-300').textContent = this.scorer.hits[300];
+        document.getElementById('result-100').textContent = this.scorer.hits[100];
+        document.getElementById('result-50').textContent = this.scorer.hits[50];
+        document.getElementById('result-miss').textContent = this.scorer.hits[0];
+    }
+
+    gameLoop() {
+        if (this.state !== GAME_STATE.PLAYING) return;
+
+        const now = this.audio.currentTime * 1000; // Convert to ms
         
-        // Add number
-        const number = document.createElement('p');
-        number.textContent = circleId;
-        circle.appendChild(number);
-        
-        // Create the outer circle
-        const outerCircle = document.createElement('div');
-        outerCircle.className = 'outer-circle';
-        
-        // Add both circles to container
-        circleContainer.appendChild(outerCircle);
-        circleContainer.appendChild(circle);
-        
-        let isClicked = false;
-        let animationStartTime = 0;
-        
-        // Add click handler (same as original)
-        circle.addEventListener('click', function() {
-            if (!isClicked && activeCircles.has(circleId)) {
-                isClicked = true;
-                
-                if (activeCircles.get(circleId).timeout) {
-                    clearTimeout(activeCircles.get(circleId).timeout);
-                }
-                
-                const currentTime = Date.now();
-                const timingAccuracy = Math.abs(currentTime - (animationStartTime + 1330));
-                
-                let score = 0;
-                let scoreClass = '';
-                
-                if (timingAccuracy <= 50) {
-                    score = 300;
-                    scoreClass = 'score-300';
-                } else if (timingAccuracy <= 100) {
-                    score = 200;
-                    scoreClass = 'score-200';
-                } else if (timingAccuracy <= 150) {
-                    score = 100;
-                    scoreClass = 'score-100';
-                } else {
-                    score = 0;
-                    scoreClass = 'score-0';
-                }
-                
-                totalScore += score;
-                showScorePopup(score, scoreClass, circleContainer);
-                updateScoreDisplay();
-                updatePlayerPerformance(score, timingAccuracy);
-                processHealthChange(score);
-                
-                activeCircles.delete(circleId);
-                container.removeChild(circleContainer);
-            }
+        // 1. Update Beatmap (Spawn objects)
+        const newObjects = this.beatmap.update(now);
+        newObjects.forEach(obj => {
+            this.activeObjects.push(obj);
+            this.renderer.spawnObject(obj);
         });
-        
-        container.appendChild(circleContainer);
-        
-        // Start the animation immediately
-        setTimeout(() => {
-            outerCircle.classList.add('shrink');
-            animationStartTime = Date.now();
-        }, 50);
-        
-        // Set timeout for miss
-        const circleTimeout = setTimeout(() => {
-            if (!isClicked && activeCircles.has(circleId)) {
-                showScorePopup(0, 'score-0', circleContainer);
-                updateScoreDisplay();
-                updatePlayerPerformance(0, 2000);
-                processHealthChange(0);
-                
-                activeCircles.delete(circleId);
-                container.removeChild(circleContainer);
+
+        // 2. Update Active Objects (Animations, Miss checks)
+        this.activeObjects = this.activeObjects.filter(obj => {
+            const timeDiff = now - obj.time;
+
+            // Update visual state (approach circle)
+            this.renderer.updateObject(obj, now);
+
+            // Check for Miss (passed window)
+            if (timeDiff > CONFIG.HIT_WINDOWS[50]) {
+                this.handleHit(obj, 0); // 0 score = Miss
+                return false; // Remove from active
             }
-        }, 2330);
-        
-        // Track this circle
-        activeCircles.set(circleId, {
-            container: circleContainer,
-            timeout: circleTimeout,
-            startTime: Date.now()
+
+            return !obj.processed; // Keep if not processed (hit or missed)
         });
-        
-        currentNumber++;
-    }, delay);
-}
 
-function createConnectionLine(startPos, endPos, delay = 0) {
-    setTimeout(() => {
-        const line = document.createElement('div');
-        line.className = 'connection-line';
-        
-        // Calculate line position and angle
-        const deltaX = endPos.x - startPos.x;
-        const deltaY = endPos.y - startPos.y;
-        const distance = Math.sqrt(deltaX * deltaX + deltaY * deltaY);
-        const angle = Math.atan2(deltaY, deltaX) * (180 / Math.PI);
-        
-        // Position line at the center of the start circle
-        line.style.position = 'absolute';
-        line.style.left = (startPos.x + 90) + 'px'; // 90 is half of circle container width
-        line.style.top = (startPos.y + 90) + 'px';  // 90 is half of circle container height
-        line.style.width = distance + 'px';
-        line.style.height = '2px';
-        line.style.backgroundColor = 'rgba(255, 255, 255, 0.3)';
-        line.style.transformOrigin = '0 50%';
-        line.style.transform = `rotate(${angle}deg)`;
-        line.style.zIndex = '1';
-        line.style.pointerEvents = 'none';
-        line.style.borderRadius = '1px';
-        
-        container.appendChild(line);
-        
-        // Store line reference for cleanup
-        if (!window.patternLines) {
-            window.patternLines = [];
+        // 3. Check Health
+        if (this.scorer.currentHealth <= 0) {
+            this.endGame(); // Fail
+            return;
         }
-        window.patternLines.push(line);
-        
-        // Auto-remove line after pattern duration
-        setTimeout(() => {
-            if (line.parentNode) {
-                container.removeChild(line);
-                const index = window.patternLines.indexOf(line);
-                if (index > -1) {
-                    window.patternLines.splice(index, 1);
-                }
-            }
-        }, 5000); // Remove after 5 seconds
-    }, delay);
-}
 
-function executePattern(patternType) {
-    const patternSizes = {
-        [spawnPatterns.HORIZONTAL_LINE]: 3,
-        [spawnPatterns.VERTICAL_LINE]: 3,
-        [spawnPatterns.DIAGONAL_LINE]: 3,
-        [spawnPatterns.CIRCLE_FORMATION]: 4,
-        [spawnPatterns.SPIRAL]: 5,
-        [spawnPatterns.CROSS]: 4,
-        [spawnPatterns.WAVE]: 4,
-        [spawnPatterns.BURST]: 3
-    };
-    
-    const patternSize = patternSizes[patternType] || 3;
-    const spawnDelay = 350; // ms between each circle in pattern - increased for player reaction time
-    
-    console.log(`Executing pattern: ${patternType} with ${patternSize} circles`);
-    
-    // Calculate all positions first
-    const positions = [];
-    for (let i = 0; i < patternSize; i++) {
-        positions.push(getPatternPosition(patternType, i, patternSize));
-    }
-    
-    // Create circles
-    for (let i = 0; i < patternSize; i++) {
-        createPatternCircle(positions[i].x, positions[i].y, i * spawnDelay);
-        
-        // Create connection line to next circle (except for the last one)
-        if (i < patternSize - 1) {
-            createConnectionLine(positions[i], positions[i + 1], i * spawnDelay + 50);
+        // 4. Check End of Song
+        if (this.beatmap.isFinished(now) && this.activeObjects.length === 0) {
+            this.endGame(); // Pass
+            return;
         }
-    }
-    
-    return patternSize * spawnDelay + 1000; // Return total pattern duration
-}
 
-function shouldTriggerPattern() {
-    const currentTime = Date.now();
-    
-    // Check cooldown
-    if (currentTime < nextPatternTime) {
-        return false;
+        this.gameLoopId = requestAnimationFrame(() => this.gameLoop());
     }
-    
-    // Higher level = more frequent patterns
-    const patternChance = Math.min(0.3, difficultyLevel * 0.02); // 2% chance per level, max 30%
-    
-    // Bonus chance for good performance
-    if (playerPerformance.perfectStreak >= 5) {
-        return Math.random() < patternChance + 0.2; // +20% chance for streak
-    }
-    
-    return Math.random() < patternChance;
-}
 
-function triggerRandomPattern() {
-    const patterns = Object.values(spawnPatterns);
-    const randomPattern = patterns[Math.floor(Math.random() * patterns.length)];
-    
-    const patternDuration = executePattern(randomPattern);
-    
-    // Set cooldown based on difficulty (harder = more frequent patterns)
-    const cooldown = Math.max(5000, patternCooldown - (difficultyLevel * 200));
-    nextPatternTime = Date.now() + patternDuration + cooldown;
-    
-    return patternDuration;
-}
-
-function shouldSpawnCircle() {
-    const currentTime = Date.now();
-    
-    // Check if enough time has passed since last spawn
-    if (currentTime - lastSpawnTime < currentSpawnInterval) {
-        return false;
-    }
-    
-    // Check if we have too many circles on screen
-    if (activeCircles.size >= maxConcurrentCircles) {
-        return false;
-    }
-    
-    return true;
-}
-
-function scheduleNextCircle() {
-    if (!gameStarted) return;
-    
-    const difficulty = calculateDifficulty();
-    
-    // Clear any existing timer
-    if (spawnTimer) {
-        clearTimeout(spawnTimer);
-    }
-    
-    // Check if we should trigger a pattern
-    if (!songMode && shouldTriggerPattern()) {
-        const patternDuration = triggerRandomPattern();
+    handleHit(object, score, delta = 0) {
+        object.processed = true;
+        this.scorer.addHit(score);
+        this.renderer.showHitResult(object, score, delta);
         
-        // Schedule next normal spawning after pattern completes
-        setTimeout(() => {
-            scheduleNextCircle();
-        }, patternDuration);
-        return;
-    }
-    
-    // Calculate next spawn time with some randomness to make it feel more natural
-    const baseInterval = difficulty.spawnInterval;
-    const randomVariation = baseInterval * 0.3; // ±30% variation
-    const actualInterval = baseInterval + (Math.random() - 0.5) * randomVariation;
-    
-    spawnTimer = setTimeout(() => {
-        if (shouldSpawnCircle()) {
-            createCircle();
-            lastSpawnTime = Date.now();
-        }
-        
-        // Schedule the next check sooner if we didn't spawn
-        const nextCheckInterval = shouldSpawnCircle() ? actualInterval : Math.min(500, actualInterval / 2);
-        
-        setTimeout(() => {
-            scheduleNextCircle();
-        }, nextCheckInterval);
-    }, Math.max(200, actualInterval)); // Ensure minimum 200ms between checks
-}
-
-function adjustDifficultyDisplay() {
-    // Update difficulty display for player feedback
-    let difficultyDisplay = document.getElementById('difficulty-display');
-    if (!difficultyDisplay) {
-        difficultyDisplay = document.createElement('div');
-        difficultyDisplay.id = 'difficulty-display';
-        difficultyDisplay.style.position = 'fixed';
-        difficultyDisplay.style.top = '50px';
-        difficultyDisplay.style.right = '20px';
-        difficultyDisplay.style.color = 'white';
-        difficultyDisplay.style.fontSize = '14px';
-        difficultyDisplay.style.zIndex = '1000';
-        difficultyDisplay.style.backgroundColor = 'rgba(0,0,0,0.7)';
-        difficultyDisplay.style.padding = '10px';
-        difficultyDisplay.style.borderRadius = '5px';
-        difficultyDisplay.style.fontFamily = 'monospace';
-        document.body.appendChild(difficultyDisplay);
-    }
-    
-    const currentDifficulty = calculateDifficulty();
-    difficultyDisplay.innerHTML = `
-        <div>Level: ${currentDifficulty.level}</div>
-        <div>Spawn: ${Math.round(currentDifficulty.spawnInterval)}ms</div>
-        <div>Max Circles: ${currentDifficulty.maxCircles}</div>
-        <div>Accuracy: ${currentDifficulty.accuracy}%</div>
-        <div>Perfect Streak: ${currentDifficulty.perfectStreak}</div>
-    `;
-}
-
-function loadSong(songPath, offset = 0) {
-    gameAudio = document.getElementById('game-audio');
-    if (!gameAudio) return;
-    // Use direct src to avoid MIME/source issues
-    gameAudio.src = songPath;
-    gameAudio.muted = false;
-    gameAudio.volume = 1.0;
-    try { gameAudio.load(); } catch (e) { console.warn('Audio load error', e); }
-    audioOffset = offset;
-    console.log(`Song loaded: ${songPath}, Offset: ${offset}ms`);
-}
-
-function playAudio() {
-    if (gameAudio) {
-        // Add offset delay before starting audio
-        setTimeout(() => {
-            gameAudio.currentTime = 0;
-            gameAudio.play().catch(e => {
-                console.log('Audio play failed:', e);
-                console.log('Note: Some browsers require user interaction before playing audio');
-            });
-        }, audioOffset);
-    }
-}
-
-function stopAudio() {
-    if (gameAudio) {
-        gameAudio.pause();
-        gameAudio.currentTime = 0;
-    }
-}
-
-function setAudioVolume(volume) {
-    if (gameAudio) {
-        gameAudio.volume = Math.max(0, Math.min(1, volume)); // Clamp between 0 and 1
-    }
-}
-
-
-function startGame(startLevel = 1) {
-    homeScreen.classList.add('hidden');
-    container.classList.remove('hidden');
-    gameStarted = true;
-    
-    // Reset health system
-    currentHealth = maxHealth;
-    consecutiveMisses[200] = 0;
-    consecutiveMisses[100] = 0;
-    consecutiveMisses[0] = 0;
-    updateHealthBar();
-    
-    // Reset new timing and performance systems
-    selectedStartLevel = startLevel;
-    // Offset start time so base difficulty begins at chosen level
-    // baseDifficulty = floor((now - gameStartTime)/4000) + 1 → set to startLevel
-    gameStartTime = Date.now() - Math.max(0, (startLevel - 1)) * 4000;
-    lastSpawnTime = 0;
-    difficultyLevel = startLevel;
-    currentSpawnInterval = baseSpawnInterval;
-    activeCircles.clear();
-    
-    // Reset performance tracking
-    playerPerformance = {
-        accuracy: 100,
-        recentScores: [],
-        avgReactionTime: 1000,
-        perfectStreak: 0,
-        totalHits: 0,
-        perfectHits: 0
-    };
-    
-    // Reset pattern system
-    currentPattern = null;
-    patternProgress = 0;
-    nextPatternTime = Date.now() + 5000; // First pattern after 5 seconds
-    
-    // Start audio playback
-    playAudio();
-    
-    // Create first circle immediately
-    createCircle();
-    lastSpawnTime = Date.now();
-    
-    // Start spawning: legacy dynamic if not in song mode
-    if (!songMode) {
-        scheduleNextCircle();
-    }
-    updateScoreDisplay();
-    adjustDifficultyDisplay();
-    
-    // Update difficulty display every 1 second for more responsive feedback
-    const difficultyUpdateInterval = setInterval(() => {
-        if (gameStarted) {
-            adjustDifficultyDisplay();
+        if (score === 0) {
+            // Visual feedback for miss already handled in renderer
         } else {
-            clearInterval(difficultyUpdateInterval);
-        }
-    }, 1000);
-}
-
-function returnToHomeScreen() {
-    // Stop audio
-    stopAudio();
-    
-    // Clear the new spawn timer
-    if (spawnTimer) {
-        clearTimeout(spawnTimer);
-        spawnTimer = null;
-    }
-    
-    // Clear pattern timer if active
-    if (patternTimer) {
-        clearTimeout(patternTimer);
-        patternTimer = null;
-    }
-    
-    // Clear all active circle timeouts
-    activeCircles.forEach((circleData, circleId) => {
-        if (circleData.timeout) {
-            clearTimeout(circleData.timeout);
-        }
-    });
-    activeCircles.clear();
-    
-    // Clear the game container (but keep health bar)
-    const circles = container.querySelectorAll('.circle-container');
-    circles.forEach(circle => circle.remove());
-    
-    // Clear connection lines
-    if (window.patternLines) {
-        window.patternLines.forEach(line => {
-            if (line.parentNode) {
-                container.removeChild(line);
-            }
-        });
-        window.patternLines = [];
-    }
-    
-    // Hide score display
-    const scoreDisplay = document.getElementById('score-display');
-    if (scoreDisplay) {
-        scoreDisplay.remove();
-    }
-    
-    // Hide difficulty display
-    const difficultyDisplay = document.getElementById('difficulty-display');
-    if (difficultyDisplay) {
-        difficultyDisplay.remove();
-    }
-    
-    // Reset game state
-    currentNumber = 1;
-    totalScore = 0;
-    gameStarted = false;
-    currentHealth = maxHealth;
-    consecutiveMisses[200] = 0;
-    consecutiveMisses[100] = 0;
-    consecutiveMisses[0] = 0;
-    difficultyLevel = 1;
-    currentSpawnInterval = baseSpawnInterval;
-    lastSpawnTime = 0;
-    gameStartTime = 0;
-    
-    // Reset performance tracking
-    playerPerformance = {
-        accuracy: 100,
-        recentScores: [],
-        avgReactionTime: 1000,
-        perfectStreak: 0,
-        totalHits: 0,
-        perfectHits: 0
-    };
-    
-    // Reset pattern system
-    currentPattern = null;
-    patternProgress = 0;
-    nextPatternTime = 0;
-    
-    // Show home screen and hide game container
-    container.classList.add('hidden');
-    homeScreen.classList.remove('hidden');
-    // Reset home UI states
-    if (difficultyMenu) difficultyMenu.classList.add('hidden');
-    if (startButton) {
-        startButton.classList.remove('start-fadeout');
-        startButton.classList.remove('no-pulse');
-        startButton.style.opacity = '';
-        startButton.style.transform = '';
-        startButton.style.filter = '';
-        startButtonLocked = false;
-    }
-    if (loseScreen) loseScreen.classList.add('hidden');
-    // Reset difficulty selection UI state
-    if (difficultyMenu) {
-        Array.from(difficultyMenu.querySelectorAll('.song-item.selected')).forEach(btn => btn.classList.remove('selected'));
-        pendingSelectedOption = null;
-    }
-    // Stop song mode beat timer and clear song mode
-    if (beatTimer) { clearInterval(beatTimer); beatTimer = null; }
-    songMode = null;
-}
-
-// Event listener for Escape key and 'a' key click
-document.addEventListener('keydown', function(event) {
-    if (event.key === 'Escape') {
-        if (gameStarted) {
-            returnToHomeScreen();
-        } else if (difficultyMenu && !difficultyMenu.classList.contains('hidden')) {
-            // Close the song selection menu
-            difficultyMenu.classList.add('hidden');
-            startButtonLocked = false;
-            if (pendingSelectedOption) {
-                pendingSelectedOption.classList.remove('selected');
-                pendingSelectedOption = null;
-            }
+            this.renderer.removeObject(object);
         }
     }
     
-    // Handle 'a' key as click button
-    if ((event.key === 'a' || event.key === 'A') && gameStarted && activeCircles.size > 0) {
-        // Get the first (oldest) active circle
-        const firstCircleId = activeCircles.keys().next().value;
-        const circleData = activeCircles.get(firstCircleId);
+    // Called by InputManager
+    attemptHit() {
+        if (this.state !== GAME_STATE.PLAYING) return;
         
-        if (circleData && circleData.container) {
-            // Find the clickable circle element within the container
-            const circleElement = circleData.container.querySelector('.kreis');
-            if (circleElement) {
-                // Trigger a click event on the circle
-                circleElement.click();
+        const now = this.audio.currentTime * 1000;
+        // Find the oldest clickable object
+        // Objects are usually sorted by time. We want the one closest to 'now' that hasn't been hit.
+        // We strictly filter for objects that are hovered.
+        
+        const hoveredObject = this.activeObjects.find(obj => obj.isHovered && !obj.processed);
+        
+        if (hoveredObject) {
+            const delta = now - hoveredObject.time;
+            const absDelta = Math.abs(delta);
+            
+            let score = 0;
+            if (absDelta <= CONFIG.HIT_WINDOWS[300]) score = 300;
+            else if (absDelta <= CONFIG.HIT_WINDOWS[100]) score = 100;
+            else if (absDelta <= CONFIG.HIT_WINDOWS[50]) score = 50;
+            else score = 0; // Miss click (too early/late but clicked)
+
+            if (score > 0) {
+                this.handleHit(hoveredObject, score, delta);
+                // Remove from active list immediately so we don't hit it again
+                this.activeObjects = this.activeObjects.filter(o => o !== hoveredObject);
             }
         }
     }
-});
+}
 
-// Close menu when clicking on the background preview area (not on the song list panel)
-if (difficultyMenu) {
-    const previewBg = document.getElementById('song-preview-bg');
-    if (previewBg) {
-        previewBg.addEventListener('click', function() {
-            difficultyMenu.classList.add('hidden');
-            startButtonLocked = false;
-            if (pendingSelectedOption) {
-                pendingSelectedOption.classList.remove('selected');
-                pendingSelectedOption = null;
+class Beatmap {
+    constructor(metadata) {
+        this.metadata = metadata;
+        this.objects = [];
+        this.nextSpawnIndex = 0;
+        this.generatedUntil = 0;
+        this.generator = new PatternGenerator();
+    }
+
+    generate() {
+        // In a real game, this would parse a file.
+        // Here we prepare the generator logic.
+        this.nextSpawnIndex = 0;
+        this.generatedUntil = 0;
+    }
+
+    update(currentTime) {
+        // Generate ahead by AR + buffer
+        const lookAhead = currentTime + CONFIG.AR_MS + 1000;
+        
+        if (this.generatedUntil < lookAhead) {
+            const newObjs = this.generator.generateBatch(this.generatedUntil, lookAhead, this.metadata);
+            this.objects.push(...newObjs);
+            this.generatedUntil = lookAhead;
+        }
+
+        // Return objects that need to spawn NOW
+        // Spawn time = ObjectTime - AR
+        const spawnReady = [];
+        while (this.nextSpawnIndex < this.objects.length) {
+            const obj = this.objects[this.nextSpawnIndex];
+            if (currentTime >= obj.time - CONFIG.AR_MS) {
+                spawnReady.push(obj);
+                this.nextSpawnIndex++;
+            } else {
+                break; // Objects are sorted by time
+            }
+        }
+        return spawnReady;
+    }
+
+    isFinished(currentTime) {
+        // For dynamic/endless modes, strictly never finished unless we define a limit
+        if (this.metadata.mode === 'dynamic') return false;
+        // For fixed songs, check if audio is done
+        return currentTime > (this.objects[this.objects.length-1]?.time || 0) + 2000;
+    }
+}
+
+class PatternGenerator {
+    constructor() {
+        this.currentNumber = 1;
+        this.lastPos = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+        this.gurengeState = null;
+        this.gurengePath = GURENGE_PATH;
+    }
+
+    generateBatch(startTime, endTime, metadata) {
+        if (metadata?.id === 'demon_slayer') {
+            return this.generateGurengeBatch(startTime, endTime, metadata);
+        }
+
+        const objects = [];
+        const beatInterval = 60000 / metadata.bpm;
+        
+        // Align start time to beat
+        let time = Math.ceil(startTime / beatInterval) * beatInterval;
+        if (time < startTime) time += beatInterval;
+
+        while (time < endTime) {
+            const pos = this.getNextPosition();
+            objects.push({
+                id: Date.now() + Math.random(), // unique id
+                time: time,
+                x: pos.x,
+                y: pos.y,
+                number: this.currentNumber++,
+                isHovered: false,
+                processed: false
+            });
+            
+            if (this.currentNumber > 10) this.currentNumber = 1; // Reset count every 10
+            time += beatInterval;
+        }
+        return objects;
+    }
+
+    generateGurengeBatch(startTime, endTime, metadata) {
+        if (!this.gurengeState) {
+            this.gurengeState = {
+                nextTime: 0,
+                pathIndex: 0,
+                phraseProgress: 0,
+                phraseIndex: 0,
+                restBeats: 0,
+                mirror: false,
+                phrasePlan: [8, 10, 12, 8],
+                speedPlan: [1.4, 1.25, 1.15, 1.3]
+            };
+            this.gurengeState.currentSpeed = this.gurengeState.speedPlan[0];
+        }
+
+        const state = this.gurengeState;
+        const beatInterval = 60000 / metadata.bpm;
+        const objects = [];
+
+        let time = Math.max(startTime, state.nextTime);
+        if (state.nextTime === 0) {
+            time = Math.ceil(startTime / beatInterval) * beatInterval + beatInterval;
+            state.nextTime = time;
+        }
+
+        while (time < endTime) {
+            if (state.restBeats > 0) {
+                time += beatInterval;
+                state.restBeats--;
+                continue;
+            }
+
+            const pos = this.getGurengePosition(state);
+            objects.push({
+                id: Date.now() + Math.random(),
+                time,
+                x: pos.x,
+                y: pos.y,
+                number: this.currentNumber++,
+                isHovered: false,
+                processed: false
+            });
+            this.lastPos = pos;
+
+            if (this.currentNumber > 10) this.currentNumber = 1;
+
+            const phraseLength = state.phrasePlan[state.phraseIndex % state.phrasePlan.length];
+            state.phraseProgress++;
+
+            if (state.phraseProgress >= phraseLength) {
+                state.phraseProgress = 0;
+                state.phraseIndex++;
+                state.restBeats = 2 + (state.phraseIndex % 2);
+                state.mirror = !state.mirror;
+                state.currentSpeed = state.speedPlan[state.phraseIndex % state.speedPlan.length];
+            }
+
+            const spawnInterval = beatInterval * state.currentSpeed;
+            time += spawnInterval;
+        }
+
+        state.nextTime = time;
+        return objects;
+    }
+
+    getGurengePosition(state) {
+        const node = this.gurengePath[state.pathIndex % this.gurengePath.length];
+        state.pathIndex++;
+        const mirroredX = state.mirror ? 1 - node.x : node.x;
+        return this.normalizedToAbsolute(mirroredX, node.y);
+    }
+
+    normalizedToAbsolute(nx, ny) {
+        const margin = 100;
+        const width = Math.max(200, window.innerWidth - margin * 2);
+        const height = Math.max(200, window.innerHeight - margin * 2);
+
+        const clampedX = Math.min(Math.max(nx, 0.05), 0.95);
+        const clampedY = Math.min(Math.max(ny, 0.1), 0.9);
+
+        return {
+            x: margin + clampedX * width,
+            y: margin + clampedY * height
+        };
+    }
+
+    getNextPosition() {
+        const margin = 100;
+        const width = window.innerWidth - margin * 2;
+        const height = window.innerHeight - margin * 2;
+        
+        // Simple random for now, but avoiding previous spot
+        let x, y, dist;
+        let attempts = 0;
+        do {
+            x = margin + Math.random() * width;
+            y = margin + Math.random() * height;
+            const dx = x - this.lastPos.x;
+            const dy = y - this.lastPos.y;
+            dist = Math.sqrt(dx*dx + dy*dy);
+            attempts++;
+        } while ((dist < 100 || dist > 400) && attempts < 10); // Try to keep playable distance
+
+        this.lastPos = { x, y };
+        return { x, y };
+    }
+}
+
+class AudioManager {
+    constructor() {
+        this.element = document.getElementById('game-audio');
+        this.startTime = 0;
+        this.manualOffset = 0;
+        this.isPlaying = false;
+        this.useNative = false;
+
+        this.element.addEventListener('error', () => this.fallbackToManual(true));
+    }
+
+    load(src) {
+        this.stop();
+        if (src) {
+            this.element.src = src;
+            this.useNative = true;
+            this.element.load();
+        } else {
+            this.element.removeAttribute('src');
+            this.useNative = false;
+        }
+        this.manualOffset = 0;
+    }
+
+    play() {
+        this.isPlaying = true;
+        if (this.useNative) {
+            const playPromise = this.element.play();
+            if (playPromise && typeof playPromise.catch === 'function') {
+                playPromise.catch(() => this.fallbackToManual(true));
+            }
+            this.startTime = performance.now() - (this.element.currentTime * 1000);
+        }
+
+        if (!this.useNative) {
+            this.startManualClock(this.manualOffset);
+        }
+    }
+
+    stop() {
+        this.isPlaying = false;
+        this.element.pause();
+        try {
+            this.element.currentTime = 0;
+        } catch (e) {
+            // Some browsers block setting currentTime before metadata, safe to ignore.
+        }
+        this.manualOffset = 0;
+        this.startTime = 0;
+    }
+
+    get currentTime() {
+        if (!this.isPlaying) return 0;
+        if (this.useNative) {
+            const nativeTime = this.element.currentTime;
+            if (!isFinite(nativeTime) || (nativeTime === 0 && this.element.readyState === 0)) {
+                return this.manualOffset + (performance.now() - this.startTime) / 1000;
+            }
+            return nativeTime;
+        }
+
+        return this.manualOffset + (performance.now() - this.startTime) / 1000;
+    }
+
+    startManualClock(offsetSeconds = 0) {
+        this.manualOffset = offsetSeconds;
+        this.startTime = performance.now();
+    }
+
+    fallbackToManual(preserveProgress = false) {
+        const offset = preserveProgress ? (this.element.currentTime || 0) : 0;
+        if (this.useNative) {
+            this.element.pause();
+        }
+        this.useNative = false;
+        if (this.isPlaying) {
+            this.startManualClock(offset);
+        } else {
+            this.manualOffset = offset;
+            this.startTime = 0;
+        }
+    }
+}
+
+class ScoreManager {
+    constructor() {
+        this.score = 0;
+        this.combo = 0;
+        this.maxCombo = 0;
+        this.hits = { 300: 0, 100: 0, 50: 0, 0: 0 };
+        this.totalHits = 0;
+        this.currentHealth = CONFIG.HP_MAX;
+        
+        this.dom = {
+            score: document.getElementById('score-display'),
+            accuracy: document.getElementById('accuracy-display'),
+            combo: document.getElementById('combo-count'),
+            health: document.getElementById('health-bar')
+        };
+    }
+
+    reset() {
+        this.score = 0;
+        this.combo = 0;
+        this.maxCombo = 0;
+        this.hits = { 300: 0, 100: 0, 50: 0, 0: 0 };
+        this.totalHits = 0;
+        this.currentHealth = CONFIG.HP_MAX;
+        this.updateUI();
+    }
+
+    addHit(score) {
+        this.totalHits++;
+        this.hits[score]++;
+        
+        if (score > 0) {
+            this.combo++;
+            if (this.combo > this.maxCombo) this.maxCombo = this.combo;
+            
+            // Score formula: Base + (Combo Multiplier)
+            this.score += score + (score * this.combo / 25);
+            this.currentHealth = Math.min(CONFIG.HP_MAX, this.currentHealth + CONFIG.HP_BONUS[score]);
+            
+            // Animate combo
+            const comboEl = this.dom.combo.parentElement;
+            comboEl.classList.remove('pulse');
+            void comboEl.offsetWidth; // trigger reflow
+            comboEl.style.animation = 'comboPulse 0.1s ease';
+        } else {
+            this.combo = 0;
+            this.currentHealth = Math.max(0, this.currentHealth + CONFIG.HP_BONUS.MISS);
+        }
+
+        this.updateUI();
+    }
+
+    get accuracy() {
+        if (this.totalHits === 0) return 100;
+        const totalPossible = this.totalHits * 300;
+        const actual = (this.hits[300] * 300) + (this.hits[100] * 100) + (this.hits[50] * 50);
+        return (actual / totalPossible) * 100;
+    }
+
+    getGrade() {
+        const acc = this.accuracy;
+        if (acc === 100) return 'SS';
+        if (acc > 95) return 'S';
+        if (acc > 90) return 'A';
+        if (acc > 80) return 'B';
+        if (acc > 70) return 'C';
+        return 'D';
+    }
+
+    updateUI() {
+        this.dom.score.textContent = Math.floor(this.score).toString().padStart(6, '0');
+        this.dom.accuracy.textContent = this.accuracy.toFixed(2) + '%';
+        this.dom.combo.textContent = this.combo;
+        this.dom.health.style.width = `${(this.currentHealth / CONFIG.HP_MAX) * 100}%`;
+        
+        // Health Bar color change
+        if (this.currentHealth < 20) this.dom.health.style.background = '#ff0000';
+        else this.dom.health.style.background = ''; // Revert to CSS gradient
+    }
+}
+
+class Renderer {
+    constructor() {
+        this.container = document.getElementById('play-area');
+    }
+
+    reset() {
+        this.container.innerHTML = '';
+    }
+
+    spawnObject(obj) {
+        const el = document.createElement('div');
+        el.className = 'hit-object';
+        el.style.left = obj.x + 'px';
+        el.style.top = obj.y + 'px';
+        
+        // Inner Circle
+        const inner = document.createElement('div');
+        inner.className = 'hit-circle';
+        inner.innerHTML = `<span class="hit-circle-number">${obj.number}</span>`;
+        
+        // Approach Circle
+        const approach = document.createElement('div');
+        approach.className = 'approach-circle';
+        
+        el.appendChild(inner);
+        el.appendChild(approach);
+        
+        // Event Listeners for Hit Logic
+        el.addEventListener('mouseenter', () => obj.isHovered = true);
+        el.addEventListener('mouseleave', () => obj.isHovered = false);
+        
+        // Touch/Click handler is managed by InputManager via Game class, 
+        // but we track hover state here.
+        
+        this.container.appendChild(el);
+        obj.element = el;
+        obj.approachElement = approach;
+    }
+
+    updateObject(obj, currentTime) {
+        if (!obj.element) return;
+        
+        // Calculate progress (0 to 1)
+        // 0 = spawned (at time - AR)
+        // 1 = hit time (at time)
+        const startTime = obj.time - CONFIG.AR_MS;
+        const progress = (currentTime - startTime) / CONFIG.AR_MS;
+        
+        if (progress >= 0 && progress <= 1) {
+            // Scale approach circle
+            // Starts at scale 2 (or css defined size) and shrinks to scale 1 (match hit circle)
+            // Actually approach circle is defined as Ring Size (200px) and shrinks to Circle Size (100px)
+            // So scale from 1 to 0.5? Or just map size.
+            // CSS: approach-circle width is var(--ring-size) = 200px. hit-circle is 100px.
+            // We want approach circle to shrink to 100px.
+            // Scale 1 -> 0.5
+            const scale = 1 - (0.5 * progress); 
+            obj.approachElement.style.transform = `translate(-50%, -50%) scale(${scale})`;
+            
+            // Fade in
+            if (currentTime < startTime + CONFIG.FADE_IN) {
+                const alpha = (currentTime - startTime) / CONFIG.FADE_IN;
+                obj.element.style.opacity = alpha;
+        } else {
+                obj.element.style.opacity = 1;
+            }
+        }
+    }
+
+    removeObject(obj) {
+        if (obj.element) {
+            obj.element.remove();
+            obj.element = null;
+        }
+    }
+
+    showHitResult(obj, score, delta = 0) {
+        if (!obj.element) return; // Already removed
+        
+        // Create hit burst/text at location
+        const rect = obj.element.getBoundingClientRect();
+        const result = document.createElement('div');
+        result.className = `hit-result result-${score === 0 ? 'miss' : score}`;
+        result.textContent = score === 0 ? 'X' : score;
+        result.style.left = rect.left + rect.width/2 + 'px';
+        result.style.top = rect.top + rect.height/2 + 'px';
+        
+        document.getElementById('game-container').appendChild(result);
+        
+        // Remove object
+        this.removeObject(obj);
+        
+        // Cleanup result text
+        setTimeout(() => result.remove(), 500);
+
+        // Add Hit Error Marker
+        this.addHitErrorMarker(score, delta);
+    }
+
+    addHitErrorMarker(score, delta) {
+        if (score === 0) return; // Misses don't show on bar usually
+        
+        const bar = document.getElementById('hit-markers');
+        const marker = document.createElement('div');
+        marker.className = 'hit-marker';
+        
+        // Map delta (-150ms to +150ms) to 0% - 100%
+        // Center (0ms) is 50%
+        const range = CONFIG.HIT_WINDOWS[50]; // 150ms
+        const percent = 50 + (delta / range) * 50;
+        
+        marker.style.left = Math.max(0, Math.min(100, percent)) + '%';
+        
+        if (delta < 0) marker.classList.add('hit-early');
+        else marker.classList.add('hit-late');
+        
+        bar.appendChild(marker);
+        setTimeout(() => marker.remove(), 2000);
+    }
+}
+
+class InputManager {
+    constructor(game) {
+        this.game = game;
+        this.keys = ['z', 'x', 'Z', 'X'];
+        
+        document.addEventListener('keydown', (e) => {
+            if (this.keys.includes(e.key) && !e.repeat) {
+                this.game.attemptHit();
+                // Add visual key press effect if we had a key overlay
             }
         });
-    }
+
+        document.addEventListener('mousedown', (e) => {
+            if (e.button === 0) { // Left click
+                this.game.attemptHit();
+        }
+    });
+}
 }
 
-// Replace direct start with slide-in menu animation
-let startButtonLocked = false;
-startButton.addEventListener('click', () => {
-    if (startButtonLocked) return;
-    startButtonLocked = true;
-    startButton.classList.add('no-pulse');
-    // Just show the menu - CSS will handle the transitions
-    if (difficultyMenu) {
-        difficultyMenu.classList.remove('hidden');
-        // Set initial background to first song (classic mode)
-        const previewBg = document.getElementById('song-preview-bg');
-        if (previewBg) {
-            previewBg.style.backgroundImage = "url('blackclover.png')";
-        }
-    }
+// --- Initialization ---
+window.addEventListener('load', () => {
+    const game = new Game();
+    window.game = game; // Debug access
 });
-
-// Song selection handlers (two-click: select, then confirm)
-let pendingSelectedOption = null;
-const songCatalog = {
-    classic: { 
-        id: 'classic', 
-        name: 'Classic Mode', 
-        artist: 'Dynamic Difficulty',
-        file: null, 
-        bpm: 120, 
-        offsetMs: 0, 
-        patternPlan: 'classic',
-        background: 'blackclover.png'
-    },
-    demon_slayer: { 
-        id: 'demon_slayer', 
-        name: 'Gurenge', 
-        artist: 'LiSA',
-        file: 'DemonSlayer.mp3', 
-        bpm: 133, 
-        offsetMs: 0, 
-        patternPlan: 'anime',
-        background: 'gurenge.png'
-    }
-};
-
-if (difficultyMenu) {
-    difficultyMenu.addEventListener('click', (e) => {
-        // Find the closest song-item button (handles clicks on child elements)
-        const target = e.target.closest('.song-item');
-        if (target && target.classList.contains('song-item')) {
-            const songId = target.getAttribute('data-song-id');
-            
-            // Update background preview
-            const previewBg = document.getElementById('song-preview-bg');
-            if (previewBg && songCatalog[songId]) {
-                previewBg.style.backgroundImage = `url('${songCatalog[songId].background}')`;
-            }
-            
-            // If already selected, second click starts the game with this song
-            if (pendingSelectedOption === target) {
-                startSongMode(songId);
-                pendingSelectedOption.classList.remove('selected');
-                pendingSelectedOption = null;
-                difficultyMenu.classList.add('hidden');
-                return;
-            }
-
-            // First click: select this, deselect others
-            Array.from(difficultyMenu.querySelectorAll('.song-item.selected')).forEach(btn => btn.classList.remove('selected'));
-            target.classList.add('selected');
-            pendingSelectedOption = target;
-        }
-    });
-    
-    // Also update background on hover for preview
-    difficultyMenu.addEventListener('mouseover', (e) => {
-        const target = e.target.closest('.song-item');
-        if (target && target.classList.contains('song-item')) {
-            const songId = target.getAttribute('data-song-id');
-            const previewBg = document.getElementById('song-preview-bg');
-            if (previewBg && songCatalog[songId]) {
-                previewBg.style.backgroundImage = `url('${songCatalog[songId].background}')`;
-            }
-        }
-    });
-}
-
-function startSongMode(songId) {
-    const meta = songCatalog[songId] || songCatalog.classic;
-    songMode = meta;
-    // beginner density defaults
-    songConcurrentCap = 2;
-    maxConcurrentCircles = 2;
-    if (meta.file) {
-        loadSong(meta.file, meta.offsetMs);
-    } else {
-        stopAudio();
-    }
-    startGame(1); // start with neutral level; song mode drives patterns
-    startBeatScheduler();
-}
-
-function startBeatScheduler() {
-    if (!songMode) return;
-    // Clear legacy spawn timer in song mode
-    if (spawnTimer) { clearTimeout(spawnTimer); spawnTimer = null; }
-    // For beginner: trigger roughly every 2 beats
-    const beatMs = Math.max(250, Math.round((60000 / (songMode.bpm || 120)) * 2));
-    lastBeatTime = Date.now();
-    if (beatTimer) clearInterval(beatTimer);
-    beatTimer = setInterval(() => {
-        if (!gameStarted) { clearInterval(beatTimer); beatTimer = null; return; }
-        executeSongPatternTick();
-    }, beatMs);
-}
-
-function executeSongPatternTick() {
-    if (!songMode) return;
-    // Keep density low
-    if (activeCircles.size >= songConcurrentCap) return;
-    // Very simple mapping by plan; can be expanded per-song with arrays/timelines
-    switch (songMode.patternPlan) {
-        case 'dance':
-            // Single circle or short line
-            if (Math.random() < 0.5) createCircle(); else executePattern(spawnPatterns.HORIZONTAL_LINE);
-            break;
-        case 'electro':
-            // Occasional diagonal line
-            executePattern(spawnPatterns.DIAGONAL_LINE);
-            break;
-        case 'chill':
-            // Single circle mostly
-            createCircle();
-            break;
-        case 'hard':
-            // Mild burst occasionally
-            if (Math.random() < 0.4) executePattern(spawnPatterns.BURST); else createCircle();
-            break;
-        case 'anime':
-            // Beginner-friendly: mostly single circles, sometimes cross
-            if (Math.random() < 0.75) createCircle(); else executePattern(spawnPatterns.CROSS);
-            break;
-        default:
-            // classic: single circle on beat
-            if (shouldSpawnCircle()) {
-                createCircle();
-                lastSpawnTime = Date.now();
-            }
-            break;
-    }
-}
-
-// Lose screen actions
-if (retryButton) {
-    retryButton.addEventListener('click', () => {
-        if (loseScreen) loseScreen.classList.add('hidden');
-        startGame(selectedStartLevel);
-    });
-}
-if (homeButton) {
-    homeButton.addEventListener('click', () => {
-        returnToHomeScreen();
-    });
-}
-
-// Load a song when the page loads (you can change this)
-// Example: loadSong('song.mp3', 500);
-// This loads 'song.mp3' with a 500ms offset
-
-// Uncomment and modify the line below to load your song:
-// loadSong('your-song-file.mp3', 0);
